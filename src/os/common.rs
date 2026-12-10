@@ -56,6 +56,7 @@ impl Dir {
     pub(crate) fn open_nofollow(
         parent: Option<&Dir>,
         path: &Path,
+        opts: &OpenOptions,
     ) -> io::Result<Dir> {
         let joined;
         let path = match parent {
@@ -69,7 +70,7 @@ impl Dir {
         if !path.symlink_metadata()?.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        Dir::open_with(path, &OpenOptions::new())
+        Dir::open_with(path, opts)
     }
 
     pub(crate) fn open_file_with(

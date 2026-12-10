@@ -2225,6 +2225,61 @@ fn same_file_system_by() {
 }
 
 #[test]
+fn build_from() {
+    let tmpdir = TempDir::new();
+    tmpdir.mkdirp("root/sub");
+    tmpdir.touch_all(&["root/a", "root/sub/b"]);
+
+    let dir = Dir::open(tmpdir.join("root")).unwrap();
+    // The walk is of the directory opened, wherever it is now
+    std::fs::rename(tmpdir.join("root"), tmpdir.join("moved")).unwrap();
+
+    let mut cursor = Cursor::builder()
+        .sort_by(|a, b| a.path().cmp(b.path()))
+        .build_from(dir);
+    let root = cursor.next().unwrap().unwrap();
+    assert_eq!(root.depth(), 0);
+    assert_eq!(root.path(), Path::new("."));
+    assert!(root.dir_entry().file_type().is_dir());
+
+    let mut seen = vec![];
+    while let Some(entry) = cursor.next() {
+        let entry = entry.unwrap();
+        assert!(entry.parent().is_some());
+        seen.push((
+            entry.path().to_path_buf(),
+            entry.dir_entry().relative_path().to_path_buf(),
+        ));
+    }
+    assert_eq!(
+        seen,
+        [
+            (PathBuf::from("./a"), PathBuf::from("a")),
+            (PathBuf::from("./sub"), PathBuf::from("sub")),
+            (PathBuf::from("./sub/b"), PathBuf::from("sub/b")),
+        ],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn open_options() {
+    use crate::{OpenOptions, os::unix::OpenOptionsExt};
+
+    let tmpdir = TempDir::new();
+    tmpdir.mkdirp("sub");
+    tmpdir.touch("sub/a");
+
+    // O_PATH can't be read: the root's stream fails, which is only so if
+    // the cursor opened it with the options
+    let mut opts = OpenOptions::new();
+    opts.custom_flags(libc::O_PATH);
+    let mut cursor = Cursor::builder().open_options(opts).build(tmpdir.path());
+    assert_eq!(cursor.next().unwrap().unwrap().depth(), 0);
+    assert!(cursor.next().unwrap().is_err());
+}
+
+#[test]
 fn same_file_system_after_rename() {
     if !Dir::supports_relative() {
         return;

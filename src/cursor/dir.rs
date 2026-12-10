@@ -328,14 +328,21 @@ impl Dir {
         parent: Option<&Dir>,
         path: &Path,
         follow: bool,
+        opts: &OpenOptions,
     ) -> io::Result<Dir> {
+        let mut opts = opts.clone();
+        opts.read(true);
         if !follow {
-            return imp::Dir::open_nofollow(parent.map(|dir| &dir.0), path)
-                .map(Dir);
+            return imp::Dir::open_nofollow(
+                parent.map(|dir| &dir.0),
+                path,
+                &opts.0,
+            )
+            .map(Dir);
         }
         match parent {
-            Some(dir) => dir.open_dir(path),
-            None => Dir::open(path),
+            Some(dir) => dir.open_dir_with(path, &opts),
+            None => Dir::open_with(path, &opts),
         }
     }
 

@@ -7,6 +7,7 @@ use std::{
 use same_file::Handle;
 
 use crate::{
+    OpenOptions,
     cursor::dir::{Dir, DirEntry, ReadDir, ReadDirBuffer, imp},
     error::{Error, ErrorContext, ErrorContextIO},
     metadata::Metadata,
@@ -96,6 +97,32 @@ impl CursorBuilder {
         self.build_inner(Some(parent), name.into())
     }
 
+    /// Creates a `Cursor` that walks the open directory `dir` itself.
+    ///
+    /// This is [`CursorBuilder::build_at`] with `dir` as the parent and `.`
+    /// as the root: the root entry is named `.`, its parent is `dir`, and
+    /// entry and error paths begin with `./`. Nothing is resolved by a path
+    /// from outside `dir`, so the walk is of the directory `dir` was opened
+    /// as, even if it is renamed or replaced.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use walkdir::cursor::{Cursor, Dir};
+    ///
+    /// let dir = Dir::open("src")?;
+    /// let mut cursor = Cursor::builder().min_depth(1).build_from(dir);
+    /// while let Some(result) = cursor.next() {
+    ///     println!("{}", result?.dir_entry().relative_path().display());
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn build_from(self, dir: Dir) -> Cursor {
+        let mut cursor = self.build_inner(Some(dir), PathBuf::from("."));
+        cursor.root_is_parent = true;
+        cursor
+    }
+
     fn build_inner(mut self, parent: Option<Dir>, root: PathBuf) -> Cursor {
         let minimum = if self.opt.follow_links { 2 } else { 1 };
         if parent.is_some()
@@ -110,6 +137,7 @@ impl CursorBuilder {
             path: root,
             sort_path: PathBuf::new(),
             root_parent: parent,
+            root_is_parent: false,
             root_file_system: None,
             root_metadata: None,
             root_ancestors: vec![],
@@ -294,6 +322,34 @@ impl CursorBuilder {
         self
     }
 
+    /// Open each directory the cursor reads, the root included, with
+    /// `opts`. The cursor opens it to read, as a directory, and without
+    /// following a final symbolic link unless following links; `opts` adds
+    /// to that, typically flags set with
+    /// [`OpenOptionsExt::custom_flags`](crate::os::unix::OpenOptionsExt::custom_flags).
+    ///
+    /// # Platform behavior
+    ///
+    /// Platforms that open directories by path ignore `opts`.
+    ///
+    /// # Example
+    ///
+    /// Reading the tree without updating its directories' access times:
+    ///
+    /// ```no_run
+    /// # #[cfg(target_os = "linux")] {
+    /// use walkdir::{cursor::Cursor, os::unix::OpenOptionsExt, OpenOptions};
+    ///
+    /// let mut opts = OpenOptions::new();
+    /// opts.custom_flags(libc::O_NOATIME);
+    /// let mut cursor = Cursor::builder().open_options(opts).build("src");
+    /// # }
+    /// ```
+    pub fn open_options(mut self, opts: OpenOptions) -> CursorBuilder {
+        self.opt.open_options = opts;
+        self
+    }
+
     /// Sort the immediate children of each directory before yielding them.
     ///
     /// Both entries have the same depth and share a parent [`Dir`].
@@ -465,6 +521,8 @@ pub struct Cursor {
     sort_path: PathBuf,
     /// The base for paths passed to `build_at` and yielded by that cursor.
     root_parent: Option<Dir>,
+    /// Set by `build_from`: the root is `.`, `root_parent` itself.
+    root_is_parent: bool,
     /// The root file system ID. Only populated when `opt.file_system` is
     /// set.
     root_file_system: Option<u64>,
@@ -794,6 +852,7 @@ impl Cursor {
     #[inline(never)]
     fn next_root(&mut self) -> Result<bool, Error> {
         if self.root_parent.is_some()
+            && !self.root_is_parent
             && (self.path.file_name() != Some(self.path.as_os_str())
                 || self.path.as_os_str().as_encoded_bytes().contains(&0))
         {
@@ -862,6 +921,7 @@ impl Cursor {
             self.root_parent.as_ref(),
             &self.path,
             self.opt.follow_root_links,
+            &self.opt.open_options,
         )
         .with_depth(0)
         .with_path(&self.path)?;
@@ -978,7 +1038,14 @@ impl Cursor {
             Some(dir) => (Some(dir), Path::new(dent.file_name())),
             None => (self.root_parent.as_ref(), self.path.as_path()),
         };
-        let open = |follow| Dir::open_for_traversal(parent, path, follow);
+        let open = |follow| {
+            Dir::open_for_traversal(
+                parent,
+                path,
+                follow,
+                &self.opt.open_options,
+            )
+        };
         // Try a no-follow open for entries recorded as directories. On
         // handle-based backends, success means we opened the final path
         // component directly, so we can skip the ancestor scan.
@@ -1430,6 +1497,7 @@ struct Options {
     sorter: Option<Sorter>,
     contents_first: bool,
     file_system: Option<FileSystemId>,
+    open_options: OpenOptions,
 }
 
 impl Default for Options {
@@ -1443,6 +1511,7 @@ impl Default for Options {
             sorter: None,
             contents_first: false,
             file_system: None,
+            open_options: OpenOptions::new(),
         }
     }
 }

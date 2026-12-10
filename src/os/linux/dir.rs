@@ -54,8 +54,9 @@ impl Dir {
     pub(crate) fn open_nofollow(
         parent: Option<&Dir>,
         path: &Path,
+        opts: &OpenOptions,
     ) -> io::Result<Dir> {
-        UnixDir::open_nofollow(parent.map(|dir| &dir.0), path).map(Dir)
+        UnixDir::open_nofollow(parent.map(|dir| &dir.0), path, opts).map(Dir)
     }
 
     pub(crate) fn open_file_with(

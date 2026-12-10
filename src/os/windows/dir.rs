@@ -116,10 +116,10 @@ impl Dir {
     pub(crate) fn open_nofollow(
         parent: Option<&Dir>,
         path: &Path,
+        opts: &OpenOptions,
     ) -> io::Result<Dir> {
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let mut opts = opts.clone();
+        opts.custom_flags(opts.custom_flags | FILE_FLAG_OPEN_REPARSE_POINT);
         let dir = match parent {
             Some(dir) => dir.open_dir_with(path, &opts),
             None => Dir::open_with(path, &opts),
