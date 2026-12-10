@@ -2187,6 +2187,43 @@ fn same_file_system() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn same_file_system_by() {
+    use crate::os::unix::MetadataExt;
+
+    let tmpdir = TempDir::new();
+    tmpdir.mkdirp("a/empty");
+    tmpdir.mkdirp("b/c");
+    tmpdir.touch_all(&["a/leaf", "b/leaf", "root-file"]);
+
+    // "b" is on a file system of its own
+    let b = crate::metadata(&tmpdir.join("b")).unwrap().ino();
+    insta::allow_duplicates! {
+        for contents_first in [false, true] {
+            let mut cursor = Cursor::builder()
+                .same_file_system_by(move |dir| {
+                    Ok(u64::from(dir.self_metadata()?.ino() == b))
+                })
+                .contents_first(contents_first)
+                .sort_by(|a, b| a.path().cmp(b.path()))
+                .build(tmpdir.path());
+            insta::assert_snapshot!(
+                tmpdir.snapshot().recursive(&mut cursor),
+                @r#"
+                dir "."
+                  dir "a"
+                    dir "a/empty"
+                    file "a/leaf"
+                  dir "b"
+                  file "root-file"
+                "#,
+            );
+            assert!(cursor.next().is_none());
+        }
+    }
+}
+
 #[test]
 fn same_file_system_after_rename() {
     if !Dir::supports_relative() {

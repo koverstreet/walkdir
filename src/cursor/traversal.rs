@@ -257,7 +257,40 @@ impl CursorBuilder {
     /// On other platforms, enabling this option yields an error when traversal
     /// attempts to descend into the root directory.
     pub fn same_file_system(mut self, yes: bool) -> CursorBuilder {
-        self.opt.same_file_system = yes;
+        self.opt.file_system = yes.then_some(FileSystemId::Device);
+        self
+    }
+
+    /// Like [`CursorBuilder::same_file_system`], with the file system named
+    /// by `id`: do not descend into a directory whose `id` differs from the
+    /// root's. Such directories are still yielded.
+    ///
+    /// `id` is given each directory as the cursor opened it, before
+    /// descending, so the check is on the directory traversal reads and not
+    /// on whatever its path names afterwards. The root's `id` is taken when
+    /// the root is opened.
+    ///
+    /// # Example
+    ///
+    /// Staying on one mount, which a bind mount of the root's file system
+    /// leaves, but the device ID doesn't:
+    ///
+    /// ```ignore
+    /// use rustix::fs::{AtFlags, StatxFlags, statx};
+    /// use walkdir::cursor::Cursor;
+    ///
+    /// let mut cursor = Cursor::builder()
+    ///     .same_file_system_by(|dir| {
+    ///         Ok(statx(dir, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?
+    ///             .stx_mnt_id)
+    ///     })
+    ///     .build("/");
+    /// ```
+    pub fn same_file_system_by<F>(mut self, id: F) -> CursorBuilder
+    where
+        F: Fn(&Dir) -> io::Result<u64> + Send + Sync + 'static,
+    {
+        self.opt.file_system = Some(FileSystemId::By(Box::new(id)));
         self
     }
 
@@ -432,8 +465,8 @@ pub struct Cursor {
     sort_path: PathBuf,
     /// The base for paths passed to `build_at` and yielded by that cursor.
     root_parent: Option<Dir>,
-    /// The root file system ID. Only populated when `opt.same_file_system`
-    /// is `true`.
+    /// The root file system ID. Only populated when `opt.file_system` is
+    /// set.
     root_file_system: Option<u64>,
     /// Root metadata and whether it describes a followed symlink.
     root_metadata: Option<(Metadata, bool)>,
@@ -835,10 +868,9 @@ impl Cursor {
         let handle =
             self.dir_handle(&dir).with_depth(0).with_path(&self.path)?;
 
-        if self.opt.same_file_system {
-            self.root_file_system = Some(
-                dir.file_system_id().with_depth(0).with_path(&self.path)?,
-            );
+        if let Some(ref fs) = self.opt.file_system {
+            self.root_file_system =
+                Some(fs.id(&dir).with_depth(0).with_path(&self.path)?);
         }
         self.push(dir, handle)?;
 
@@ -980,9 +1012,9 @@ impl Cursor {
     }
 
     fn is_same_file_system(&self, dir: &Dir) -> io::Result<bool> {
-        match self.root_file_system {
-            None => Ok(true),
-            Some(root) => dir.file_system_id().map(|id| id == root),
+        match (self.root_file_system, &self.opt.file_system) {
+            (Some(root), Some(fs)) => fs.id(dir).map(|id| id == root),
+            _ => Ok(true),
         }
     }
 
@@ -1397,7 +1429,7 @@ struct Options {
     max_depth: usize,
     sorter: Option<Sorter>,
     contents_first: bool,
-    same_file_system: bool,
+    file_system: Option<FileSystemId>,
 }
 
 impl Default for Options {
@@ -1410,7 +1442,35 @@ impl Default for Options {
             max_depth: usize::MAX,
             sorter: None,
             contents_first: false,
-            same_file_system: false,
+            file_system: None,
+        }
+    }
+}
+
+/// What names a directory's file system, for
+/// [`CursorBuilder::same_file_system`].
+enum FileSystemId {
+    /// Set by [`CursorBuilder::same_file_system`]: the device ID, or the
+    /// volume serial number on Windows.
+    Device,
+    /// Set by [`CursorBuilder::same_file_system_by`].
+    By(Box<dyn Fn(&Dir) -> io::Result<u64> + Send + Sync + 'static>),
+}
+
+impl FileSystemId {
+    fn id(&self, dir: &Dir) -> io::Result<u64> {
+        match *self {
+            FileSystemId::Device => dir.file_system_id(),
+            FileSystemId::By(ref id) => id(dir),
+        }
+    }
+}
+
+impl fmt::Debug for FileSystemId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match *self {
+            FileSystemId::Device => write!(f, "Device"),
+            FileSystemId::By(_) => write!(f, "<file system id function>"),
         }
     }
 }
